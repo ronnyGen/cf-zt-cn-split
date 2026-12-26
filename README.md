@@ -67,7 +67,8 @@ Loyalsoldier/surge-rules (direct.txt)     soffchen/GeoIP2-CN (CN-ip-cidr.txt)
 |---------------|----------------------------------------------------------|----|
 |`CF_API_TOKEN` |Cloudflare API Token，需具备 Zero Trust 写权限                   |✅必填  |
 |`CF_ACCOUNT_ID`|Cloudflare 账户 ID，可在控制台右侧边栏找到                              |✅必填  |
-|`CF_PROFILE_ID`|设备策略 ID，留空则使用默认策略                                         |❌可选  |
+|`CF_PROFILE_ID`|单个设备策略 ID，留空则使用默认策略；旧配置继续兼容                       |❌可选  |
+|`CF_PROFILE_IDS`|多个设备策略 ID，使用英文逗号分隔；可写 `default` 表示默认策略，例如 `default,profile-id-1,profile-id-2`|❌可选  |
 |`MODE`         |分流模式：`exclude`（CN 直连）或 `include`（仅 CN 走 WARP），默认 `exclude`|❌可选  |
 
 #### 如何获取 API Token
@@ -144,7 +145,9 @@ pip install -r requirements.txt
 # 设置环境变量
 export CF_API_TOKEN="your_api_token"
 export CF_ACCOUNT_ID="your_account_id"
-export CF_PROFILE_ID=""   # 留空使用默认策略
+export CF_PROFILE_ID=""   # 单个 Profile；留空使用默认策略
+# 多个 Profile 时优先使用 CF_PROFILE_IDS，逗号分隔；default 表示默认策略
+# export CF_PROFILE_IDS="default,54522372-0f23-42c9-bf2f-310d2e3aa254"
 export MODE="exclude"
 
 # 运行脚本

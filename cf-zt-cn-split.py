@@ -1,11 +1,13 @@
 import requests
 import os
 import re
+import json
 import ipaddress
 
 CF_API_TOKEN = os.getenv("CF_API_TOKEN")
 ACCOUNT_ID   = os.getenv("CF_ACCOUNT_ID")
 PROFILE_ID   = os.getenv("CF_PROFILE_ID", "")
+PROFILE_IDS_RAW = os.getenv("CF_PROFILE_IDS", "")
 MODE         = os.getenv("MODE", "exclude")  # exclude=CN直连 | include=只有CN走WARP
 ALLOWED_MODES = {"exclude", "include"}
 
@@ -19,6 +21,31 @@ HEADERS = {
     "Authorization": f"Bearer {CF_API_TOKEN}",
     "Content-Type": "application/json"
 }
+
+
+def parse_profile_targets():
+    """解析目标 Profile；空 ID 或 default 表示 Cloudflare 默认策略。
+
+    优先使用 CF_PROFILE_IDS（逗号分隔），同时兼容旧的单个 CF_PROFILE_ID。
+    两个变量都未配置时，只更新默认 Profile。
+    """
+    profile_ids = []
+    for raw_value in (PROFILE_IDS_RAW, PROFILE_ID):
+        for raw_id in raw_value.split(","):
+            profile_id = raw_id.strip()
+            if not profile_id:
+                continue
+            if profile_id.lower() == "default":
+                profile_id = ""
+            if profile_id not in profile_ids:
+                profile_ids.append(profile_id)
+
+    if not profile_ids:
+        return [("default", "")]
+
+    return [("default" if profile_id == "" else profile_id, profile_id)
+            for profile_id in profile_ids]
+
 
 MAX_RULES       = 4000
 TARGET_DOMAIN_N = 0  # 动态域名条数；固定优先域名不受此限制
@@ -187,6 +214,49 @@ def build_priority_domain_entries():
     ]
 
 
+def sync_profile(profile_id, routes):
+    """把同一份路由写入指定 Profile；空 profile_id 表示默认策略。"""
+    if profile_id:
+        url = (
+            f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}"
+            f"/devices/policy/{profile_id}/{MODE}"
+        )
+        target_name = profile_id
+    else:
+        url = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/devices/policy/{MODE}"
+        target_name = "default"
+
+    print(f"🔄 写入 Profile {target_name} ...")
+
+    # 必须设超时：Cloudflare API 一旦挂起，作业会一直挂到 6 小时上限，
+    # 而 concurrency 组会连带堵住后续定时运行与保活作业
+    resp = requests.put(url, json=routes, headers=HEADERS, timeout=(10, 60))
+
+    # Cloudflare v4 的响应信封：HTTP 200 也可能带 success:false，
+    # 只看状态码会把失败误报成「同步成功」。非 2xx 也尽量解析错误体。
+    try:
+        body = resp.json()
+    except ValueError:
+        body = {}
+
+    ok = resp.status_code in (200, 204) and body.get("success") is not False
+
+    if ok:
+        print(f"✅ Profile {target_name} 同步成功：{len(routes)} 条路由 | Mode: {MODE}")
+        return
+
+    details = []
+    if body.get("errors"):
+        details.append(json.dumps(body.get("errors"), ensure_ascii=False))
+    if resp.text and not body:
+        details.append(resp.text[:1000])
+
+    raise RuntimeError(
+        f"Profile {target_name} 同步失败：HTTP {resp.status_code}"
+        + (f"；{'; '.join(details)}" if details else "")
+    )
+
+
 def update_split_tunnels(cidrs, domains):
     priority_entries = build_priority_domain_entries()
     if len(priority_entries) > MAX_RULES:
@@ -231,35 +301,24 @@ def update_split_tunnels(cidrs, domains):
     if not routes:
         raise ValueError("没有可同步的有效路由，已停止调用 Cloudflare API")
 
-    if PROFILE_ID:
-        url = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/devices/policy/{PROFILE_ID}/{MODE}"
-    else:
-        url = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/devices/policy/{MODE}"
+    targets = parse_profile_targets()
+    print(f"   目标 Profile：{len(targets)} 个 -> {', '.join(label for label, _ in targets)}")
 
-    # 必须设超时：Cloudflare API 一旦挂起，作业会一直挂到 6 小时上限，
-    # 而 concurrency 组会连带堵住后续定时运行与保活作业
-    resp = requests.put(url, json=routes, headers=HEADERS, timeout=(10, 60))
+    failures = []
+    for label, profile_id in targets:
+        try:
+            sync_profile(profile_id, routes)
+        except Exception as exc:
+            print(f"❌ Profile {label} 同步失败：{exc}")
+            failures.append((label, str(exc)))
 
-    # Cloudflare v4 的响应信封：HTTP 200 也可能带 success:false，
-    # 只看状态码会把失败误报成「同步成功」。非 2xx 也尽量解析错误体。
-    try:
-        body = resp.json()
-    except ValueError:
-        body = {}
+    if failures:
+        details = "\n".join(f"- {label}: {message}" for label, message in failures)
+        raise RuntimeError(
+            f"{len(failures)}/{len(targets)} 个 Profile 同步失败：\n{details}"
+        )
 
-    ok = resp.status_code in (200, 204) and body.get("success") is not False
-
-    if ok:
-        print(f"✅ 同步成功！{len(routes)} 条路由 | Mode: {MODE}")
-    else:
-        print(f"❌ 失败 {resp.status_code}: Cloudflare API 请求未成功")
-        if body.get("errors"):
-            print(f"   错误详情：{body.get('errors')}")
-        if resp.text and not body:
-            print(f"   原始响应：{resp.text[:1000]}")
-        resp.raise_for_status()
-        # 2xx + success:false 时 raise_for_status 不会抛错，必须显式非零退出
-        raise SystemExit(1)
+    print(f"✅ 全部 {len(targets)} 个 Profile 同步完成 | Mode: {MODE}")
 
 
 if __name__ == "__main__":
