@@ -1,6 +1,7 @@
 import requests
 import os
 import re
+import ipaddress
 
 CF_API_TOKEN = os.getenv("CF_API_TOKEN")
 ACCOUNT_ID   = os.getenv("CF_ACCOUNT_ID")
@@ -29,22 +30,55 @@ VALID_DOMAIN_RE = re.compile(r'^([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)
 DOMAIN_URL = "https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/direct.txt"
 
 # IP：GeoIP2-CN
-IP_URL = "https://raw.githubusercontent.com/soffchen/GeoIP2-CN/release/CN-ip-cidr.txt"
+IP_URLS = [
+    "https://raw.githubusercontent.com/soffchen/GeoIP2-CN/release/CN-ip-cidr.txt",
+    # 主源返回 503/HTML 时的备用源；条目较多，最终会按 MAX_RULES 截断
+    "https://www.ipdeny.com/ipblocks/data/aggregated/cn-aggregated.zone",
+    "https://raw.githubusercontent.com/metowolf/iplist/master/data/special/china.txt",
+]
 
-# 备用 IP 数据源
-# IPdeny aggregated (~2200 条):
-#   https://www.ipdeny.com/ipblocks/data/aggregated/cn-aggregated.zone
-# metowolf/iplist (~1700 条):
-#   https://raw.githubusercontent.com/metowolf/iplist/master/data/special/china.txt
+# 旧版单数据源地址，保留用于排查
+IP_URL = IP_URLS[0]
+
+
+def parse_cidrs(text):
+    """解析并严格校验 CIDR；HTML 错误页、说明文字等会被丢弃。"""
+    cidrs = []
+    invalid = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith('#'):
+            continue
+        try:
+            network = ipaddress.ip_network(line, strict=False)
+        except ValueError:
+            invalid.append(line)
+            continue
+        cidr = str(network)
+        if cidr not in cidrs:
+            cidrs.append(cidr)
+    return cidrs, invalid
 
 
 def get_cn_cidrs():
-    """从GeoIP2-CN 拉取聚合的 CN CIDR 列表"""
-    r = requests.get(IP_URL, timeout=30)
-    r.raise_for_status()
-    cidrs = [line.strip() for line in r.text.splitlines() if line.strip() and not line.startswith('#')]
-    print(f"   IP 数据源获取到 {len(cidrs)} 条 CIDR")
-    return cidrs
+    """依次尝试多个数据源，避免某个源返回 503 HTML 时把错误页当成 CIDR。"""
+    errors = []
+    for url in IP_URLS:
+        try:
+            r = requests.get(url, timeout=30)
+            r.raise_for_status()
+            cidrs, invalid = parse_cidrs(r.text)
+            if cidrs:
+                print(f"   IP 数据源 {url} 获取到 {len(cidrs)} 条有效 CIDR")
+                if invalid:
+                    preview = ", ".join(invalid[:3])
+                    print(f"   ⚠️ 已跳过 {len(invalid)} 条非 CIDR 内容，例如：{preview}")
+                return cidrs
+            errors.append(f"{url}: 未解析到有效 CIDR，响应前 200 字符：{r.text[:200]!r}")
+        except requests.RequestException as exc:
+            errors.append(f"{url}: {exc}")
+
+    raise RuntimeError("所有 IP 数据源均失败：\n" + "\n".join(errors))
 
 
 def get_cn_domains():
@@ -85,6 +119,9 @@ def update_split_tunnels(cidrs, domains):
         print(f"⚠️  规则总数超出限制，已截断至 {MAX_RULES} 条")
         routes = routes[:MAX_RULES]
 
+    if not routes:
+        raise ValueError("没有可同步的有效路由，已停止调用 Cloudflare API")
+
     if PROFILE_ID:
         url = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/devices/policy/{PROFILE_ID}/{MODE}"
     else:
@@ -95,16 +132,13 @@ def update_split_tunnels(cidrs, domains):
     resp = requests.put(url, json=routes, headers=HEADERS, timeout=(10, 60))
 
     # Cloudflare v4 的响应信封：HTTP 200 也可能带 success:false，
-    # 只看状态码会把失败误报成「同步成功」
-    ok = resp.status_code in (200, 204)
-    body = {}
-    if resp.status_code == 200:
-        try:
-            body = resp.json()
-        except ValueError:
-            ok = False
-        if body.get("success") is False:
-            ok = False
+    # 只看状态码会把失败误报成「同步成功」。非 2xx 也尽量解析错误体。
+    try:
+        body = resp.json()
+    except ValueError:
+        body = {}
+
+    ok = resp.status_code in (200, 204) and body.get("success") is not False
 
     if ok:
         print(f"✅ 同步成功！{len(routes)} 条路由 | Mode: {MODE}")
@@ -112,6 +146,8 @@ def update_split_tunnels(cidrs, domains):
         print(f"❌ 失败 {resp.status_code}: Cloudflare API 请求未成功")
         if body.get("errors"):
             print(f"   错误详情：{body.get('errors')}")
+        if resp.text and not body:
+            print(f"   原始响应：{resp.text[:1000]}")
         resp.raise_for_status()
         # 2xx + success:false 时 raise_for_status 不会抛错，必须显式非零退出
         raise SystemExit(1)
