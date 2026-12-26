@@ -96,10 +96,40 @@ PRIORITY_DOMAIN_SUFFIXES = [
     "myhuaweicloud.com",
     "163.com",
     "126.com",
+    # 支付宝及其支付/静态资源/HTTPDNS 域名
+    "alipay.com",
+    "alipay.com.cn",
+    "alipayobjects.com",
+    "alipaydns.com",
+    # 小红书、知乎
+    "xiaohongshu.com",
+    "xhscdn.com",
+    "xhscdn.net",
+    "xhslink.com",
+    "zhihu.com",
+    "zhimg.com",
+    # 爱奇艺、哔哩哔哩及其视频/图片/API/短链域名
+    "iqiyi.com",
+    "qiyi.com",
+    "iqiyipic.com",
+    "qiyipic.com",
+    "bilibili.com",
+    "bilivideo.com",
+    "bilivideo.cn",
+    "hdslb.com",
+    "biliapi.net",
+    "b23.tv",
+    # 政务、出行、地图
+    "ahzwfw.gov.cn",
+    "ah.gov.cn",
+    "122.gov.cn",
+    "12306.cn",
+    "amap.com",
+    "autonavi.com",
 ]
 
-# 关键镜像主机名：手机端可能忽略没有合法泛解析的 *.domain，
-# 因此 Maven/Python/Node/Go 等常用下载入口额外使用精确规则。
+# 关键 API/下载主机：手机端可能忽略没有合法泛解析的 *.domain，
+# 因此镜像源和高频 App 的核心入口额外使用精确规则。
 PRIORITY_EXACT_HOSTS = [
     "mirrors.aliyun.com",
     "maven.aliyun.com",
@@ -116,6 +146,24 @@ PRIORITY_EXACT_HOSTS = [
     "mirrors.cloud.tencent.com",
     "mirrors.tencent.com",
     "mirrors.163.com",
+    # 高频 App 的登录、接口、网页和视频入口
+    "m.alipay.com",
+    "openapi.alipay.com",
+    "gw.alipay.com",
+    "www.xiaohongshu.com",
+    "edith.xiaohongshu.com",
+    "www.zhihu.com",
+    "api.zhihu.com",
+    "www.iqiyi.com",
+    "api.iqiyi.com",
+    "api.bilibili.com",
+    "app.bilibili.com",
+    "www.ahzwfw.gov.cn",
+    "gab.122.gov.cn",
+    "ah.122.gov.cn",
+    "kyfw.12306.cn",
+    "restapi.amap.com",
+    "lbs.amap.com",
 ]
 
 # 合法域名正则：只保留标准域名格式，过滤脏数据
