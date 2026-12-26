@@ -53,6 +53,40 @@ PRIORITY_DOMAIN_SUFFIXES = [
     "msn.com",
     "office.com",
     "windows.net",
+    # 国内开发镜像、包仓库与高校镜像
+    "goproxy.cn",
+    "npmmirror.com",
+    "gitee.com",
+    "edu.cn",
+    # 阿里云、腾讯云、华为云、网易云的 API/控制台/对象存储/镜像域名
+    "aliyun.com",
+    "aliyuncs.com",
+    "qcloud.com",
+    "tencentyun.com",
+    "huaweicloud.com",
+    "myhuaweicloud.com",
+    "163.com",
+    "126.com",
+]
+
+# 关键镜像主机名：手机端可能忽略没有合法泛解析的 *.domain，
+# 因此 Maven/Python/Node/Go 等常用下载入口额外使用精确规则。
+PRIORITY_EXACT_HOSTS = [
+    "mirrors.aliyun.com",
+    "maven.aliyun.com",
+    "npm.aliyun.com",
+    "registry.npmmirror.com",
+    "cdn.npmmirror.com",
+    "npmmirror.com",
+    "goproxy.cn",
+    "mirrors.tuna.tsinghua.edu.cn",
+    "pypi.tuna.tsinghua.edu.cn",
+    "mirrors.ustc.edu.cn",
+    "repo.huaweicloud.com",
+    "mirrors.huaweicloud.com",
+    "mirrors.cloud.tencent.com",
+    "mirrors.tencent.com",
+    "mirrors.163.com",
 ]
 
 # 合法域名正则：只保留标准域名格式，过滤脏数据
@@ -136,12 +170,16 @@ def get_cn_domains():
 
 
 def build_priority_domain_entries():
-    """生成固定优先域名；根域和泛域名都要添加。"""
+    """生成固定优先域名；根域、泛域名和关键精确主机名都要添加。"""
     hosts = []
     for suffix in PRIORITY_DOMAIN_SUFFIXES:
         for host in (suffix, f"*.{suffix}"):
             if host not in hosts:
                 hosts.append(host)
+
+    for host in PRIORITY_EXACT_HOSTS:
+        if host not in hosts:
+            hosts.append(host)
 
     return [
         {"host": host, "description": f"Priority CN: {host.lstrip('*.')}"}
