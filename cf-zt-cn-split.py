@@ -53,9 +53,17 @@ MAX_RULES       = 4000
 TARGET_DOMAIN_N = 0  # 动态域名条数；固定优先域名不受此限制
 # 默认保留被 *.根域 覆盖的关键精确主机：手机端可能因缺少合法泛解析而忽略通配规则。
 # 确认所有相关根域均有可用泛解析后，可在 GitHub Secret/环境变量中设为 true 释放配额。
-PRUNE_COVERED_EXACTS = os.getenv("PRUNE_COVERED_EXACTS", "false").strip().lower() in {
-    "1", "true", "yes", "on"
-}
+def env_flag(name, default=False):
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+PRUNE_COVERED_EXACTS = env_flag("PRUNE_COVERED_EXACTS", False)
+# 默认保留脚本之外的手工路由和 Cloudflare 内置本地路由；设为 false 时恢复整表覆盖行为。
+PRESERVE_EXISTING_ROUTES = env_flag("PRESERVE_EXISTING_ROUTES", True)
+MANAGED_DESCRIPTION_PREFIXES = ("Priority CN:", "CN Domain", "CN IP")
 
 # 高频办公/娱乐服务的根域。每个根域会同时生成精确域和 *.根域：
 # Cloudflare 的 *.example.com 不匹配 example.com 本身。
@@ -488,17 +496,106 @@ def build_priority_domain_entries():
     ]
 
 
+def split_tunnel_url(profile_id):
+    """返回指定 Profile 的 Split Tunnel 读写地址；空 ID 表示默认策略。"""
+    policy_path = f"/devices/policy/{profile_id}/{MODE}" if profile_id else f"/devices/policy/{MODE}"
+    return f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}{policy_path}"
+
+
+def canonical_host(host):
+    """路由域名只做大小写和末尾点清理；必须保留 *.example.com 通配语义。"""
+    return str(host).strip().lower().rstrip(".")
+
+
+def route_key(route):
+    """生成路由去重键；域名保留通配符，CIDR 规范化为 network 形式。"""
+    host = route.get("host")
+    if host:
+        return ("host", canonical_host(host))
+
+    address = route.get("address")
+    if address:
+        try:
+            return ("cidr", str(ipaddress.ip_network(str(address), strict=False)))
+        except ValueError:
+            return ("address", str(address).strip())
+
+    return None
+
+
+def clean_route(route):
+    """只保留 Cloudflare 写入需要的字段，避免把 GET 返回的只读元数据回写。"""
+    item = {}
+    host = route.get("host")
+    address = route.get("address")
+    if host:
+        item["host"] = canonical_host(host)
+    elif address:
+        try:
+            item["address"] = str(ipaddress.ip_network(str(address), strict=False))
+        except ValueError:
+            item["address"] = str(address).strip()
+
+    description = route.get("description")
+    if description is not None:
+        item["description"] = str(description)
+    return item
+
+
+def is_managed_route(route):
+    description = str(route.get("description") or "")
+    return description.startswith(MANAGED_DESCRIPTION_PREFIXES)
+
+
+def get_existing_routes(profile_id):
+    """读取当前 Split Tunnel；读取失败时中止，避免在未知现状下整表覆盖。"""
+    target_name = profile_id or "default"
+    url = split_tunnel_url(profile_id)
+    resp = requests.get(url, headers=HEADERS, timeout=(10, 30))
+    try:
+        body = resp.json()
+    except ValueError:
+        body = {}
+
+    if resp.status_code != 200 or body.get("success") is False:
+        details = body.get("errors") or resp.text[:500]
+        raise RuntimeError(f"读取 Profile {target_name} 现有 Split Tunnel 失败：{details}")
+
+    return body.get("result") or []
+
+
+def extract_manual_routes(existing_routes):
+    """保留非本脚本管理的路由（手工规则、Cloudflare 内置本地网段等）。"""
+    manual = []
+    seen = set()
+    for route in existing_routes:
+        if is_managed_route(route):
+            continue
+        key = route_key(route)
+        if key is None or key in seen:
+            continue
+        seen.add(key)
+        manual.append(clean_route(route))
+    return manual, seen
+
+
+def merge_routes(generated_routes, manual_routes):
+    """生成规则在前，手工/内置规则在后；同键只保留先生成的一条。"""
+    merged = []
+    seen = set()
+    for route in generated_routes + manual_routes:
+        key = route_key(route)
+        if key is None or key in seen:
+            continue
+        seen.add(key)
+        merged.append(route)
+    return merged
+
+
 def sync_profile(profile_id, routes):
-    """把同一份路由写入指定 Profile；空 profile_id 表示默认策略。"""
-    if profile_id:
-        url = (
-            f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}"
-            f"/devices/policy/{profile_id}/{MODE}"
-        )
-        target_name = profile_id
-    else:
-        url = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/devices/policy/{MODE}"
-        target_name = "default"
+    """把合并后的路由写入指定 Profile；空 profile_id 表示默认策略。"""
+    target_name = profile_id or "default"
+    url = split_tunnel_url(profile_id)
 
     print(f"🔄 写入 Profile {target_name} ...")
 
@@ -531,50 +628,57 @@ def sync_profile(profile_id, routes):
     )
 
 
-def update_split_tunnels(cidrs, domains):
-    priority_entries = build_priority_domain_entries()
-    domains = filter_dynamic_domains(domains, PRIORITY_SUFFIXES)
-    if len(priority_entries) > MAX_RULES:
+def build_generated_routes(cidrs, domains, priority_entries, max_rules, existing_keys):
+    """按固定域名、动态域名、IP 的顺序生成，并避开已有手工规则的同键条目。"""
+    if len(priority_entries) > max_rules:
         raise ValueError(
-            f"固定优先域名有 {len(priority_entries)} 条，超过单策略 {MAX_RULES} 条上限"
+            f"固定优先域名有 {len(priority_entries)} 条，超过单策略 {max_rules} 条上限"
         )
 
-    remaining_rules = MAX_RULES - len(priority_entries)
+    remaining_rules = max_rules - len(priority_entries)
 
-    # 动态域名取 TARGET_DOMAIN_N 条；固定优先域名始终保留。
+    dynamic_candidates = []
+    for domain in domains:
+        route = {"host": domain}
+        if route_key(route) not in existing_keys:
+            dynamic_candidates.append(domain)
+
     max_dynamic_domains = min(
         TARGET_DOMAIN_N,
-        len(domains),
+        len(dynamic_candidates),
         remaining_rules,
     )
-    max_ips = min(
-        remaining_rules - max_dynamic_domains,
-        len(cidrs),
-    )
+    remaining_rules -= max_dynamic_domains
 
-    # 固定优先域名在前，其次是动态域名，IP 规则最后兜底。
+    ip_candidates = []
+    for cidr in cidrs:
+        route = {"address": cidr}
+        if route_key(route) not in existing_keys:
+            ip_candidates.append(cidr)
+
+    max_ips = min(len(ip_candidates), remaining_rules)
+
     dynamic_domain_entries = [
         {"host": d, "description": "CN Domain"}
-        for d in domains[:max_dynamic_domains]
+        for d in dynamic_candidates[:max_dynamic_domains]
     ]
     ip_entries = [
         {"address": cidr, "description": "CN IP"}
-        for cidr in cidrs[:max_ips]
+        for cidr in ip_candidates[:max_ips]
     ]
+
     routes = priority_entries + dynamic_domain_entries + ip_entries
+    counts = {
+        "priority": len(priority_entries),
+        "dynamic": len(dynamic_domain_entries),
+        "ip": len(ip_entries),
+    }
+    return routes, counts
 
-    print(
-        f"   优先域名：{len(priority_entries)} 条 | "
-        f"动态域名：{len(dynamic_domain_entries)} 条 | "
-        f"IP 规则：{len(ip_entries)} 条 | 合计：{len(routes)} 条"
-    )
 
-    if len(routes) > MAX_RULES:
-        print(f"⚠️  规则总数超出限制，已截断至 {MAX_RULES} 条")
-        routes = routes[:MAX_RULES]
-
-    if not routes:
-        raise ValueError("没有可同步的有效路由，已停止调用 Cloudflare API")
+def update_split_tunnels(cidrs, domains):
+    priority_entries = build_priority_domain_entries()
+    domains = filter_dynamic_domains(domains, PRIORITY_SUFFIXES)
 
     targets = parse_profile_targets()
     print(f"   目标 Profile：{len(targets)} 个 -> {', '.join(label for label, _ in targets)}")
@@ -582,6 +686,42 @@ def update_split_tunnels(cidrs, domains):
     failures = []
     for label, profile_id in targets:
         try:
+            existing_routes = []
+            manual_routes = []
+            manual_keys = set()
+
+            if PRESERVE_EXISTING_ROUTES:
+                existing_routes = get_existing_routes(profile_id)
+                manual_routes, manual_keys = extract_manual_routes(existing_routes)
+
+            if len(priority_entries) + len(manual_routes) > MAX_RULES:
+                raise ValueError(
+                    f"固定优先域名 {len(priority_entries)} 条 + 需保留的现有规则 "
+                    f"{len(manual_routes)} 条已超过 {MAX_RULES} 条上限；"
+                    "请减少固定域名或手工规则，或关闭 PRESERVE_EXISTING_ROUTES"
+                )
+
+            generated_routes, counts = build_generated_routes(
+                cidrs,
+                domains,
+                priority_entries,
+                MAX_RULES - len(manual_routes),
+                manual_keys,
+            )
+            routes = merge_routes(generated_routes, manual_routes)
+
+            if len(routes) > MAX_RULES:
+                print(f"⚠️ Profile {label} 规则总数超出限制，已截断至 {MAX_RULES} 条")
+                routes = routes[:MAX_RULES]
+
+            if not routes:
+                raise ValueError("没有可同步的有效路由，已停止调用 Cloudflare API")
+
+            print(
+                f"   Profile {label}：固定域名 {counts['priority']} | "
+                f"动态域名 {counts['dynamic']} | IP {counts['ip']} | "
+                f"保留现有 {len(manual_routes)} | 合并后 {len(routes)}"
+            )
             sync_profile(profile_id, routes)
         except Exception as exc:
             print(f"❌ Profile {label} 同步失败：{exc}")

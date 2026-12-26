@@ -71,6 +71,7 @@
 |`CF_PROFILE_ID`|单个设备策略 ID，留空则使用默认策略；旧配置继续兼容                       |❌可选  |
 |`CF_PROFILE_IDS`|多个设备策略 ID，使用英文逗号分隔；可写 `default` 表示默认策略，例如 `default,profile-id-1,profile-id-2`|❌可选  |
 |`PRUNE_COVERED_EXACTS`|设为 `true` 时，裁掉已被 `*.根域` 覆盖的精确主机以释放配额；默认 `false`，保留移动端兼容规则|❌可选  |
+|`PRESERVE_EXISTING_ROUTES`|默认 `true`：写入前读取现有 Split Tunnel，保留非本脚本管理的手工/内置路由，并相应减少 IP 规则；设为 `false` 时恢复整表覆盖|❌可选  |
 |`MODE`         |分流模式：`exclude`（CN 直连）或 `include`（仅 CN 走 WARP），默认 `exclude`|❌可选  |
 
 #### 如何获取 API Token
@@ -141,7 +142,7 @@ Cloudflare 没有“一键合并两个 Device Profile”的功能。Device Profi
 
 2. 对比两个 Profile 的 **匹配规则、优先级、启用状态、Split Tunnel 模式、本地域名回退、DNS 和 WARP 设置**。
 3. 选择目标 Profile（例如 `newConfig`），在控制台把设备匹配范围调整为覆盖全部目标设备；如果两个 Profile 原本按设备组区分，应使用 Cloudflare 支持的 OR 匹配表达式合并，或继续保留为两个 Profile。
-4. 把旧 Profile 中**非本脚本生成的手工路由**整理到脚本的固定域名/IP 列表中。脚本调用的是全量 `PUT`，只提交当前生成的路由；未纳入脚本的手工条目会在下次同步时被覆盖。
+4. 把旧 Profile 中**非本脚本生成的手工路由**整理到脚本的固定域名/IP 列表中。默认情况下，脚本会先 `GET` 现有 Split Tunnel：描述以 `Priority CN:`、`CN Domain`、`CN IP` 开头的条目视为脚本托管并重建，其他手工/内置路由会保留在合并结果末尾；若设置 `PRESERVE_EXISTING_ROUTES=false`，则恢复为全量 `PUT` 覆盖。
 5. 运行一次 workflow，确认目标 Profile 的规则数、描述列和设备连接状态。
 6. 先**停用**旧 Profile 并观察一段时间；确认所有设备都命中新 Profile 后，再删除旧 Profile。不要在未验证前直接删除。
 
@@ -157,13 +158,25 @@ Cloudflare Zero Trust Split Tunnels 单策略最多支持 **4000 条**规则，�
 |----------------|----------|--------------------------------------|--------|
 |固定优先域名（`host`）|脚本内置，当前 366 条 |高频办公、开发、消费、政务、出行等根域和关键主机 |最高（DNS 层）|
 |动态域名（`host`）    |`TARGET_DOMAIN_N` 条（当前 0，即不启用） |Loyalsoldier/surge-rules `direct.txt` |高（DNS 层）|
-|IP 规则（`address`）|剩余配额，当前约 3634 条 |多源 CN CIDR，主源失败时自动回退 |低（网络层兜底）|
+|IP 规则（`address`）|扣除固定域名、动态域名和保留的现有路由后的剩余配额；无额外手工路由时约 3634 条 |多源 CN CIDR，主源失败时自动回退 |低（网络层兜底）|
+|保留的现有路由        |脚本外手工路由/内置本地网段，数量按 `GET` 结果实际计算 |非 `Priority CN:`、`CN Domain`、`CN IP` 描述的条目 |与生成规则合并，去重后置于末尾|
 |**合计**          |**不超过 4000 条**|                                      |        |
 
 > 域名规则排列在前，确保 DNS 层优先命中；IP 规则在后作为网络层兜底。
 > 固定域名会先统一大小写、去除尾点，并剔除已被更宽父域覆盖的后缀；动态域名中已被固定根域覆盖的条目也会跳过。
 > `*.example.com` 与 `example.com` 是两条规则：前者匹配子域，后者匹配根域本身。手机端在缺少合法泛解析时可能忽略通配规则，因此关键 API/网页精确主机默认保留；只有确认相关根域均有可用泛解析后，才可设置 `PRUNE_COVERED_EXACTS=true` 裁掉这些精确主机。
 > 当前 `TARGET_DOMAIN_N = 0`，动态域名不占配额；把该常量改为大于 0 即会启用动态域名。
+
+### 本地域名回退（Local Domain Fallback）
+
+Local Domain Fallback 与 Split Tunnels 不是同一份配置：
+
+- **Split Tunnels**决定流量是否经过 WARP 隧道；脚本同步的是这部分。
+- **Local Domain Fallback**决定某些域名由哪个 DNS 服务器解析。它不会把域名从 Split Tunnel 中移除，也不占用 Split Tunnel 的 4000 条路由配额。
+- 如果某个内网域名没有公网 DNS 记录，或需要强制走家里/公司的 DNS，应在 Zero Trust 控制台的 **Devices → Device profiles → 对应 Profile → Local Domain Fallback** 中配置；API 路径是 `/devices/policy/{profile_id}/fallback_domains`。
+- 脚本目前只读取并合并 Split Tunnel，不会修改 Local Domain Fallback。若后续要自动化 fallback，需要额外提供域名、DNS 服务器和每个 Profile 的归属，并同样先 `GET` 合并，避免覆盖现有内网解析规则。
+
+如果控制台里看到的是 `ff02::/16`、`10/8`、`192.168/16` 这类本地/组播网段，它们属于 Split Tunnel 的本地路由或客户端本地网络处理；默认保护逻辑会保留脚本托管前缀之外的现有条目，并只压缩最后的 CN IP CIDR，不会让 366 条固定域名被 IP 规则挤掉。
 
 -----
 
