@@ -29,8 +29,10 @@ def parse_profile_targets():
     优先使用 CF_PROFILE_IDS（逗号分隔），同时兼容旧的单个 CF_PROFILE_ID。
     两个变量都未配置时，只更新默认 Profile。
     """
+    # 配置了新的多 Profile 变量时，以它为准；旧变量只在未配置时兼容。
+    raw_values = (PROFILE_IDS_RAW,) if PROFILE_IDS_RAW.strip() else (PROFILE_ID,)
     profile_ids = []
-    for raw_value in (PROFILE_IDS_RAW, PROFILE_ID):
+    for raw_value in raw_values:
         for raw_id in raw_value.split(","):
             profile_id = raw_id.strip()
             if not profile_id:
