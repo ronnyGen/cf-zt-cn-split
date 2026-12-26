@@ -205,6 +205,22 @@ PRIORITY_DOMAIN_SUFFIXES = [
     "189.cn",
     "chinatelecom.com.cn",
     "chinatelecom.cn",
+    # 短剧、二手交易、音乐、汽车、学习、保险、养车、AI、家电和美食
+    "hongguoduannju.com",
+    "goofish.com",
+    "qishui.com",
+    "dongchedi.com",
+    "dcdapp.com",
+    "dongchediapp.com",
+    "dcarapi.com",
+    "xuexi.cn",
+    "pingan.com",
+    "pa18.com",
+    "tmallyc.com",
+    "qianwen.com",
+    "tongyi.com",
+    "skyworth.com",
+    "xiachufang.com",
 ]
 
 # 关键 API/下载主机：手机端可能忽略没有合法泛解析的 *.domain，
@@ -269,6 +285,19 @@ PRIORITY_EXACT_HOSTS = [
     "wap.10086.cn",
     "www.10010.com",
     "www.189.cn",
+    # 本轮新增 App/品牌的网页和核心入口
+    "www.hongguoduannju.com",
+    "www.goofish.com",
+    "www.qishui.com",
+    "www.dongchedi.com",
+    "www.xuexi.cn",
+    "chexian.pingan.com",
+    "www.tmallyc.com",
+    "www.qianwen.com",
+    "qianwen.aliyun.com",
+    "tongyi.aliyun.com",
+    "www.skyworth.com",
+    "www.xiachufang.com",
 ]
 
 # 合法域名正则：只保留标准域名格式，过滤脏数据
