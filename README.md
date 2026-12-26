@@ -10,7 +10,7 @@
 
 - 自动拉取最新中国大陆 IP 数据（来源：[soffchen/GeoIP2-CN](https://github.com/soffchen/GeoIP2-CN) 全运营商聚合版）
 - 自动拉取精选 CN 直连域名（来源：[Loyalsoldier/surge-rules](https://github.com/Loyalsoldier/surge-rules) `direct.txt`）
-- 内置高频办公、开发、云服务、消费、政务、出行和运营商域名，并自动做大小写、尾点、父子域、固定域与动态域重叠去重
+- 内置高频办公、开发、云服务、消费、政务、出行、输入法和运营商域名，并自动做大小写、尾点、父子域、固定域与动态域重叠去重
 - 规则配额由脚本常量 `TARGET_DOMAIN_N` / `MAX_RULES` 分配：固定域名和动态域名在前（DNS 层命中），IP 规则兜底（网络层），在 4000 条限额内最大化分流准确性
 - 通过 Cloudflare Zero Trust API 更新一个或多个设备策略的 Split Tunnels 规则
 - 支持 `exclude`（CN 直连）和 `include`（仅 CN 走 WARP）两种模式
@@ -156,9 +156,9 @@ Cloudflare Zero Trust Split Tunnels 单策略最多支持 **4000 条**规则，�
 
 |规则类型            |条数        |数据来源                                  |优先级     |
 |----------------|----------|--------------------------------------|--------|
-|固定优先域名（`host`）|脚本内置，当前 366 条 |高频办公、开发、消费、政务、出行等根域和关键主机 |最高（DNS 层）|
+|固定优先域名（`host`）|脚本内置，当前 371 条 |高频办公、开发、消费、政务、出行、输入法等根域和关键主机 |最高（DNS 层）|
 |动态域名（`host`）    |`TARGET_DOMAIN_N` 条（当前 0，即不启用） |Loyalsoldier/surge-rules `direct.txt` |高（DNS 层）|
-|IP 规则（`address`）|扣除固定域名、动态域名和保留的现有路由后的剩余配额；无额外手工路由时约 3634 条 |多源 CN CIDR，主源失败时自动回退 |低（网络层兜底）|
+|IP 规则（`address`）|扣除固定域名、动态域名和保留的现有路由后的剩余配额；无额外手工路由时约 3629 条 |多源 CN CIDR，主源失败时自动回退 |低（网络层兜底）|
 |保留的现有路由        |脚本外手工路由/内置本地网段，数量按 `GET` 结果实际计算 |非 `Priority CN:`、`CN Domain`、`CN IP` 描述的条目 |与生成规则合并，去重后置于末尾|
 |**合计**          |**不超过 4000 条**|                                      |        |
 
@@ -176,7 +176,7 @@ Local Domain Fallback 与 Split Tunnels 不是同一份配置：
 - 如果某个内网域名没有公网 DNS 记录，或需要强制走家里/公司的 DNS，应在 Zero Trust 控制台的 **Devices → Device profiles → 对应 Profile → Local Domain Fallback** 中配置；API 路径是 `/devices/policy/{profile_id}/fallback_domains`。
 - 脚本目前只读取并合并 Split Tunnel，不会修改 Local Domain Fallback。若后续要自动化 fallback，需要额外提供域名、DNS 服务器和每个 Profile 的归属，并同样先 `GET` 合并，避免覆盖现有内网解析规则。
 
-如果控制台里看到的是 `ff02::/16`、`10/8`、`192.168/16` 这类本地/组播网段，它们属于 Split Tunnel 的本地路由或客户端本地网络处理；默认保护逻辑会保留脚本托管前缀之外的现有条目，并只压缩最后的 CN IP CIDR，不会让 366 条固定域名被 IP 规则挤掉。
+如果控制台里看到的是 `ff02::/16`、`10/8`、`192.168/16` 这类本地/组播网段，它们属于 Split Tunnel 的本地路由或客户端本地网络处理；默认保护逻辑会保留脚本托管前缀之外的现有条目，并只压缩最后的 CN IP CIDR，不会让 371 条固定域名被 IP 规则挤掉。
 
 -----
 

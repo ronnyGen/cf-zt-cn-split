@@ -311,6 +311,12 @@ PRIORITY_EXACT_HOSTS = [
     "tongyi.aliyun.com",
     "www.skyworth.com",
     "www.xiachufang.com",
+    # 豆包输入法：网关、实时语音 WebSocket、官网/更新包和语音识别端点
+    "ime-igw.doubao.com",
+    "frontierx-audio-ime.doubao.com",
+    "shurufa.doubao.com",
+    "lf-wave.doubaocdn.com",
+    "openspeech.bytedance.com",
 ]
 
 # 合法域名正则：只保留标准域名格式，过滤脏数据
