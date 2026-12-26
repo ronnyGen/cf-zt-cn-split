@@ -95,10 +95,55 @@ Loyalsoldier/surge-rules (direct.txt)     soffchen/GeoIP2-CN (CN-ip-cidr.txt)
 
 大多数用户选择 `exclude` 模式：境外流量走 WARP，国内流量直连，兼顾速度与访问需求。
 
-### 设备策略（PROFILE_ID）
+### 设备策略（PROFILE_ID / PROFILE_IDS）
 
 - **留空**：更新默认设备策略的 Split Tunnels 规则
-- **填写策略 ID**：更新指定的自定义设备策略
+- **填写 `CF_PROFILE_ID`**：更新单个自定义设备策略，旧配置继续兼容
+- **填写 `CF_PROFILE_IDS`**：同时更新多个设备策略，使用英文逗号分隔；可写 `default` 表示默认策略
+
+示例：
+
+```text
+CF_PROFILE_IDS=default,54522372-0f23-42c9-bf2f-310d2e3aa254
+```
+
+配置了非空的 `CF_PROFILE_IDS` 后，脚本以它为准；旧的 `CF_PROFILE_ID` 仅在 `CF_PROFILE_IDS` 为空时生效。每个 Profile 都会收到同一份生成规则，任意一个 Profile 写入失败都会让本次 Actions 失败，并在日志中列出具体失败目标。
+
+### 两个通用 Profile 是否要合并
+
+Cloudflare 没有“一键合并两个 Device Profile”的功能。Device Profile 按自上而下的顺序执行**首个匹配**，Default 始终位于列表底部；因此是否合并取决于两个 Profile 的设备匹配范围和其他客户端设置是否一致。<RichMediaReference>["https://developers.cloudflare.com/cloudflare-one/team-and-resources/devices/cloudflare-one-client/configure/device-profiles/","https://developers.cloudflare.com/cloudflare-one/team-and-resources/devices/cloudflare-one-client/troubleshooting/troubleshooting-guide/"]</RichMediaReference>
+
+#### 推荐做法：先保持多 Profile，不做物理合并
+
+如果两个 Profile 都用于相同设备、分流模式相同，只是历史上分别创建，推荐直接使用 `CF_PROFILE_IDS` 同步同一份 CN 规则。这样不需要迁移匹配规则，也能保留回滚能力。
+
+#### 确需合并到一个 Profile 时
+
+1. **导出两个 Profile 的配置和路由**，避免遗漏手工条目：
+
+   ```bash
+   # 自定义 Profile：把 $PROFILE_ID 替换为实际 ID
+   curl -sS -H "Authorization: Bearer $CF_API_TOKEN" \
+     "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/devices/policy/$PROFILE_ID" \
+     > "profile-$PROFILE_ID.json"
+
+   curl -sS -H "Authorization: Bearer $CF_API_TOKEN" \
+     "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/devices/policy/$PROFILE_ID/exclude" \
+     > "exclude-$PROFILE_ID.json"
+
+   # 默认 Profile 的 exclude 路径不带 Profile ID
+   curl -sS -H "Authorization: Bearer $CF_API_TOKEN" \
+     "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/devices/policy/exclude" \
+     > "exclude-default.json"
+   ```
+
+2. 对比两个 Profile 的 **匹配规则、优先级、启用状态、Split Tunnel 模式、本地域名回退、DNS 和 WARP 设置**。
+3. 选择目标 Profile（例如 `newConfig`），在控制台把设备匹配范围调整为覆盖全部目标设备；如果两个 Profile 原本按设备组区分，应使用 Cloudflare 支持的 OR 匹配表达式合并，或继续保留为两个 Profile。
+4. 把旧 Profile 中**非本脚本生成的手工路由**整理到脚本的固定域名/IP 列表中。脚本调用的是全量 `PUT`，只提交当前生成的路由；未纳入脚本的手工条目会在下次同步时被覆盖。
+5. 运行一次 workflow，确认目标 Profile 的规则数、描述列和设备连接状态。
+6. 先**停用**旧 Profile 并观察一段时间；确认所有设备都命中新 Profile 后，再删除旧 Profile。不要在未验证前直接删除。
+
+如果两个 Profile 的设备匹配条件、DNS、本地域名回退或 WARP 行为不同，不建议物理合并；继续使用 `CF_PROFILE_IDS` 同步公共 CN 路由即可。
 
 -----
 
