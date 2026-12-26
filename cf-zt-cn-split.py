@@ -21,7 +21,39 @@ HEADERS = {
 }
 
 MAX_RULES       = 4000
-TARGET_DOMAIN_N = 0  # 期望域名条数，剩余配额给 IP
+TARGET_DOMAIN_N = 0  # 动态域名条数；固定优先域名不受此限制
+
+# 高频办公/娱乐服务的根域。每个根域会同时生成精确域和 *.根域：
+# Cloudflare 的 *.example.com 不匹配 example.com 本身。
+PRIORITY_DOMAIN_SUFFIXES = [
+    # DeepSeek
+    "deepseek.com",
+    # 豆包、火山引擎/方舟 API 与字节 CDN
+    "doubao.com",
+    "doubaocdn.com",
+    "volces.com",
+    "volcengine.com",
+    "bytedance.com",
+    "byteimg.com",
+    # WorkBuddy 与腾讯生态；qq.com/tencent.com 已覆盖其大部分子域
+    "workbuddy.cn",
+    "workbuddy.ai",
+    "qq.com",
+    "tencent.com",
+    # 百度搜索、静态资源、云服务
+    "baidu.com",
+    "bdstatic.com",
+    "baidubce.com",
+    # 必应与微软登录/办公/CDN 生态
+    "bing.com",
+    "bing.net",
+    "microsoft.com",
+    "microsoftonline.com",
+    "live.com",
+    "msn.com",
+    "office.com",
+    "windows.net",
+]
 
 # 合法域名正则：只保留标准域名格式，过滤脏数据
 VALID_DOMAIN_RE = re.compile(r'^([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$')
@@ -103,17 +135,56 @@ def get_cn_domains():
     return unique
 
 
+def build_priority_domain_entries():
+    """生成固定优先域名；根域和泛域名都要添加。"""
+    hosts = []
+    for suffix in PRIORITY_DOMAIN_SUFFIXES:
+        for host in (suffix, f"*.{suffix}"):
+            if host not in hosts:
+                hosts.append(host)
+
+    return [
+        {"host": host, "description": f"Priority CN: {host.lstrip('*.')}"}
+        for host in hosts
+    ]
+
+
 def update_split_tunnels(cidrs, domains):
-    # 动态分配配额：域名取 TARGET_DOMAIN_N 条，剩余给 IP
-    max_domains = min(TARGET_DOMAIN_N, len(domains))
-    max_ips     = min(MAX_RULES - max_domains, len(cidrs))
+    priority_entries = build_priority_domain_entries()
+    if len(priority_entries) > MAX_RULES:
+        raise ValueError(
+            f"固定优先域名有 {len(priority_entries)} 条，超过单策略 {MAX_RULES} 条上限"
+        )
 
-    # 域名规则在前（DNS 层优先命中），IP 规则在后（网络层兜底）
-    domain_entries = [{"host":    d,    "description": "CN Domain"} for d    in domains[:max_domains]]
-    ip_entries     = [{"address": cidr, "description": "CN IP"}     for cidr in cidrs[:max_ips]]
-    routes = domain_entries + ip_entries
+    remaining_rules = MAX_RULES - len(priority_entries)
 
-    print(f"   域名规则：{len(domain_entries)} 条 | IP 规则：{len(ip_entries)} 条 | 合计：{len(routes)} 条")
+    # 动态域名取 TARGET_DOMAIN_N 条；固定优先域名始终保留。
+    max_dynamic_domains = min(
+        TARGET_DOMAIN_N,
+        len(domains),
+        remaining_rules,
+    )
+    max_ips = min(
+        remaining_rules - max_dynamic_domains,
+        len(cidrs),
+    )
+
+    # 固定优先域名在前，其次是动态域名，IP 规则最后兜底。
+    dynamic_domain_entries = [
+        {"host": d, "description": "CN Domain"}
+        for d in domains[:max_dynamic_domains]
+    ]
+    ip_entries = [
+        {"address": cidr, "description": "CN IP"}
+        for cidr in cidrs[:max_ips]
+    ]
+    routes = priority_entries + dynamic_domain_entries + ip_entries
+
+    print(
+        f"   优先域名：{len(priority_entries)} 条 | "
+        f"动态域名：{len(dynamic_domain_entries)} 条 | "
+        f"IP 规则：{len(ip_entries)} 条 | 合计：{len(routes)} 条"
+    )
 
     if len(routes) > MAX_RULES:
         print(f"⚠️  规则总数超出限制，已截断至 {MAX_RULES} 条")
