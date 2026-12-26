@@ -39,6 +39,7 @@ jobs:
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_PROFILE_ID: ${{ secrets.CF_PROFILE_ID }}
           CF_PROFILE_IDS: ${{ secrets.CF_PROFILE_IDS }}
+          PRUNE_COVERED_EXACTS: ${{ secrets.PRUNE_COVERED_EXACTS }}
           MODE: exclude                     # 可改成 include
         run: python cf-zt-cn-split.py
 

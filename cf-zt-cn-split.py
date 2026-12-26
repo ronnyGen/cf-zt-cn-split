@@ -51,6 +51,11 @@ def parse_profile_targets():
 
 MAX_RULES       = 4000
 TARGET_DOMAIN_N = 0  # 动态域名条数；固定优先域名不受此限制
+# 默认保留被 *.根域 覆盖的关键精确主机：手机端可能因缺少合法泛解析而忽略通配规则。
+# 确认所有相关根域均有可用泛解析后，可在 GitHub Secret/环境变量中设为 true 释放配额。
+PRUNE_COVERED_EXACTS = os.getenv("PRUNE_COVERED_EXACTS", "false").strip().lower() in {
+    "1", "true", "yes", "on"
+}
 
 # 高频办公/娱乐服务的根域。每个根域会同时生成精确域和 *.根域：
 # Cloudflare 的 *.example.com 不匹配 example.com 本身。
@@ -303,6 +308,59 @@ PRIORITY_EXACT_HOSTS = [
 # 合法域名正则：只保留标准域名格式，过滤脏数据
 VALID_DOMAIN_RE = re.compile(r'^([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$')
 
+
+def normalize_domain(host):
+    """统一小写、去尾点和通配前缀，便于去重与父子域判断。"""
+    host = str(host).strip().lower().rstrip(".")
+    if host.startswith("*."):
+        host = host[2:]
+    return host
+
+
+def domain_matches_suffix(host, suffix):
+    """判断 host 是否等于 suffix 或属于 suffix 的子域。"""
+    host = normalize_domain(host)
+    suffix = normalize_domain(suffix)
+    return host == suffix or host.endswith("." + suffix)
+
+
+def dedupe_priority_suffixes(suffixes):
+    """去掉大小写/尾点重复，以及已被更宽父域覆盖的子域。"""
+    normalized = []
+    for raw in suffixes:
+        domain = normalize_domain(raw)
+        if domain and domain not in normalized:
+            normalized.append(domain)
+
+    result = []
+    for domain in normalized:
+        covered_by_parent = any(
+            domain != parent and domain_matches_suffix(domain, parent)
+            for parent in normalized
+        )
+        if not covered_by_parent:
+            result.append(domain)
+    return result
+
+
+PRIORITY_SUFFIXES = dedupe_priority_suffixes(PRIORITY_DOMAIN_SUFFIXES)
+
+
+def filter_dynamic_domains(domains, suffixes):
+    """动态域名中已被固定根域/泛域覆盖的条目不再占用配额。"""
+    filtered = []
+    skipped = 0
+    for domain in domains:
+        host = normalize_domain(domain)
+        if any(domain_matches_suffix(host, suffix) for suffix in suffixes):
+            skipped += 1
+            continue
+        filtered.append(domain)
+    if skipped:
+        print(f"   动态域名去重：跳过 {skipped} 条已被固定优先域覆盖的规则")
+    return filtered
+
+
 # 域名：Loyalsoldier 精选直连域名
 DOMAIN_URL = "https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/direct.txt"
 
@@ -382,15 +440,47 @@ def get_cn_domains():
 
 def build_priority_domain_entries():
     """生成固定优先域名；根域、泛域名和关键精确主机名都要添加。"""
+    suffixes = PRIORITY_SUFFIXES
+    generated = set()
     hosts = []
-    for suffix in PRIORITY_DOMAIN_SUFFIXES:
+
+    for suffix in suffixes:
         for host in (suffix, f"*.{suffix}"):
-            if host not in hosts:
+            if host not in generated:
+                generated.add(host)
                 hosts.append(host)
 
-    for host in PRIORITY_EXACT_HOSTS:
-        if host not in hosts:
-            hosts.append(host)
+    exact_hosts = []
+    duplicate_exact = 0
+    covered_exact = 0
+    pruned_exact = 0
+
+    for raw_host in PRIORITY_EXACT_HOSTS:
+        host = normalize_domain(raw_host)
+        if not VALID_DOMAIN_RE.match(host):
+            continue
+        if host in generated or host in exact_hosts:
+            duplicate_exact += 1
+            continue
+
+        covered_by_wildcard = any(
+            domain_matches_suffix(host, suffix) for suffix in suffixes
+        )
+        if covered_by_wildcard:
+            covered_exact += 1
+            if PRUNE_COVERED_EXACTS:
+                pruned_exact += 1
+                continue
+
+        exact_hosts.append(host)
+        hosts.append(host)
+
+    print(
+        f"   固定域名去重：根域 {len(suffixes)} 个；精确主机 {len(exact_hosts)} 条；"
+        f"完全重复 {duplicate_exact} 条；泛域已覆盖但保留 {covered_exact - pruned_exact} 条"
+    )
+    if PRUNE_COVERED_EXACTS and pruned_exact:
+        print(f"   ⚠️ 已按 PRUNE_COVERED_EXACTS 裁掉 {pruned_exact} 条泛域覆盖的精确主机")
 
     return [
         {"host": host, "description": f"Priority CN: {host.lstrip('*.')}"}
@@ -443,6 +533,7 @@ def sync_profile(profile_id, routes):
 
 def update_split_tunnels(cidrs, domains):
     priority_entries = build_priority_domain_entries()
+    domains = filter_dynamic_domains(domains, PRIORITY_SUFFIXES)
     if len(priority_entries) > MAX_RULES:
         raise ValueError(
             f"固定优先域名有 {len(priority_entries)} 条，超过单策略 {MAX_RULES} 条上限"

@@ -10,8 +10,9 @@
 
 - 自动拉取最新中国大陆 IP 数据（来源：[soffchen/GeoIP2-CN](https://github.com/soffchen/GeoIP2-CN) 全运营商聚合版）
 - 自动拉取精选 CN 直连域名（来源：[Loyalsoldier/surge-rules](https://github.com/Loyalsoldier/surge-rules) `direct.txt`）
-- 规则配额由脚本常量 `TARGET_DOMAIN_N` / `MAX_RULES` 分配：域名规则在前（DNS 层命中），IP 规则兜底（网络层），在 4000 条限额内最大化分流准确性（当前 `TARGET_DOMAIN_N = 0`，即只下发 IP 规则）
-- 通过 Cloudflare Zero Trust API 更新设备策略的 Split Tunnels 规则
+- 内置高频办公、开发、云服务、消费、政务、出行和运营商域名，并自动做大小写、尾点、父子域、固定域与动态域重叠去重
+- 规则配额由脚本常量 `TARGET_DOMAIN_N` / `MAX_RULES` 分配：固定域名和动态域名在前（DNS 层命中），IP 规则兜底（网络层），在 4000 条限额内最大化分流准确性
+- 通过 Cloudflare Zero Trust API 更新一个或多个设备策略的 Split Tunnels 规则
 - 支持 `exclude`（CN 直连）和 `include`（仅 CN 走 WARP）两种模式
 - 通过 GitHub Actions 定时自动运行，无需手动维护
 
@@ -20,8 +21,8 @@
 ## 工作原理
 
 ```text
-Loyalsoldier/surge-rules (direct.txt)     soffchen/GeoIP2-CN (CN-ip-cidr.txt)
-        ↓ 精选 CN 直连域名（取前 TARGET_DOMAIN_N 条）    ↓ 全运营商聚合 CIDR（取前 MAX_RULES 条）
+固定优先域名 + Loyalsoldier/surge-rules (direct.txt)     soffchen/GeoIP2-CN (CN-ip-cidr.txt)
+        ↓ 去重、父子域筛选、动态域重叠过滤            ↓ 多源回退与 CIDR 校验
                         ↓ 合并，域名规则在前 ↓
                       cf-zt-cn-split.py
                         ↓ Cloudflare Zero Trust API（PUT）
@@ -69,6 +70,7 @@ Loyalsoldier/surge-rules (direct.txt)     soffchen/GeoIP2-CN (CN-ip-cidr.txt)
 |`CF_ACCOUNT_ID`|Cloudflare 账户 ID，可在控制台右侧边栏找到                              |✅必填  |
 |`CF_PROFILE_ID`|单个设备策略 ID，留空则使用默认策略；旧配置继续兼容                       |❌可选  |
 |`CF_PROFILE_IDS`|多个设备策略 ID，使用英文逗号分隔；可写 `default` 表示默认策略，例如 `default,profile-id-1,profile-id-2`|❌可选  |
+|`PRUNE_COVERED_EXACTS`|设为 `true` 时，裁掉已被 `*.根域` 覆盖的精确主机以释放配额；默认 `false`，保留移动端兼容规则|❌可选  |
 |`MODE`         |分流模式：`exclude`（CN 直连）或 `include`（仅 CN 走 WARP），默认 `exclude`|❌可选  |
 
 #### 如何获取 API Token
@@ -153,12 +155,15 @@ Cloudflare Zero Trust Split Tunnels 单策略最多支持 **4000 条**规则，�
 
 |规则类型            |条数        |数据来源                                  |优先级     |
 |----------------|----------|--------------------------------------|--------|
-|域名规则（`host`）    |`TARGET_DOMAIN_N` 条（当前 0，即不启用） |Loyalsoldier/surge-rules `direct.txt` |高（DNS 层）|
-|IP 规则（`address`）|`MAX_RULES - TARGET_DOMAIN_N` 条（当前最多 4000） |soffchen/GeoIP2-CN `CN-ip-cidr.txt`   |低（网络层兜底）|
+|固定优先域名（`host`）|脚本内置，当前 366 条 |高频办公、开发、消费、政务、出行等根域和关键主机 |最高（DNS 层）|
+|动态域名（`host`）    |`TARGET_DOMAIN_N` 条（当前 0，即不启用） |Loyalsoldier/surge-rules `direct.txt` |高（DNS 层）|
+|IP 规则（`address`）|剩余配额，当前约 3634 条 |多源 CN CIDR，主源失败时自动回退 |低（网络层兜底）|
 |**合计**          |**不超过 4000 条**|                                      |        |
 
 > 域名规则排列在前，确保 DNS 层优先命中；IP 规则在后作为网络层兜底。
-> 当前 `TARGET_DOMAIN_N = 0`，因此实际只下发 IP 规则；把该常量改为大于 0 即会重新启用 DNS 层优先命中。
+> 固定域名会先统一大小写、去除尾点，并剔除已被更宽父域覆盖的后缀；动态域名中已被固定根域覆盖的条目也会跳过。
+> `*.example.com` 与 `example.com` 是两条规则：前者匹配子域，后者匹配根域本身。手机端在缺少合法泛解析时可能忽略通配规则，因此关键 API/网页精确主机默认保留；只有确认相关根域均有可用泛解析后，才可设置 `PRUNE_COVERED_EXACTS=true` 裁掉这些精确主机。
+> 当前 `TARGET_DOMAIN_N = 0`，动态域名不占配额；把该常量改为大于 0 即会启用动态域名。
 
 -----
 
