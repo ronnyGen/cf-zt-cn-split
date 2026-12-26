@@ -77,6 +77,8 @@ PRIORITY_DOMAIN_SUFFIXES = [
     "volcengine.com",
     "bytedance.com",
     "byteimg.com",
+    "oceancloudapi.com",
+    "zijieapi.com",
     # WorkBuddy 与腾讯生态；qq.com/tencent.com 已覆盖其大部分子域
     "workbuddy.cn",
     "workbuddy.ai",
@@ -314,9 +316,15 @@ PRIORITY_EXACT_HOSTS = [
     # 豆包输入法：网关、实时语音 WebSocket、官网/更新包和语音识别端点
     "ime-igw.doubao.com",
     "frontierx-audio-ime.doubao.com",
+    "frontier-audio-ime-ws.doubao.com",
     "shurufa.doubao.com",
     "lf-wave.doubaocdn.com",
     "openspeech.bytedance.com",
+    "speech.bytedance.com",
+    "log.snssdk.com",
+    "is.snssdk.com",
+    "ime.oceancloudapi.com",
+    "keyhub.zijieapi.com",
 ]
 
 # 合法域名正则：只保留标准域名格式，过滤脏数据
